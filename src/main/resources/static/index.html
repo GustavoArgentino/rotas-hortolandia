@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Rotas Hortolândia</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: 'Segoe UI', Roboto, sans-serif; background: #1a1a2e; }
+  #mapa { height: 100vh; width: 100%; }
+
+  #painel {
+    position: absolute;
+    top: 16px;
+    left: 16px;
+    z-index: 1000;
+   
+    color: #f1f1f1;
+    padding: 16px;
+    border-radius: 14px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    width: 280px;
+  }
+  #painel h2 {
+    margin: 0 0 12px;
+    font-size: 16px;
+    font-weight: 600;
+    color: #4cc9f0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .modos {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+  .modos button {
+    flex: 1;
+    padding: 8px 4px;
+    border: none;
+    border-radius: 8px;
+    background: #2d3142;
+    color: #bbb;
+    font-size: 12px;
+    cursor: pointer;
+    transition: 0.15s;
+  }
+  .modos button.ativo {
+    background: #4cc9f0;
+    color: #10131a;
+    font-weight: 600;
+  }
+  .legenda {
+    font-size: 12px;
+    color: #aaa;
+    line-height: 1.5;
+    margin-bottom: 10px;
+    background: #15171f;
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  .ponto-cor { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; vertical-align:middle; }
+  #status {
+    font-size: 13px;
+    color: #f1c40f;
+    min-height: 18px;
+    margin-bottom: 8px;
+  }
+  #infoRota {
+    font-size: 13px;
+    color: #7ee787;
+    margin-bottom: 8px;
+    display: none;
+  }
+  button.acao {
+    width: 100%;
+    padding: 10px;
+    border: none;
+    border-radius: 8px;
+    background: #ef4444;
+    color: white;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    margin-top: 4px;
+  }
+  button.acao:hover { background: #dc2626; }
+  button.secundario {
+    background: #2d3142;
+    color: #ccc;
+  }
+  button.secundario:hover { background: #3a3f55; }
+</style>
+</head>
+<body>
+
+<div id="painel">
+  <h2>🧭 Rotas Hortolândia</h2>
+
+  <div class="modos">
+    <button id="btnModoRota" class="ativo" onclick="definirModo('rota')">Traçar rota</button>
+    <button id="btnModoBloqueio" onclick="definirModo('bloqueio')">Bloquear rua</button>
+  </div>
+
+  <div class="legenda" id="legendaRota">
+    <span class="ponto-cor" style="background:#22c55e"></span>Clique 1: define a <b>origem</b><br>
+    <span class="ponto-cor" style="background:#ef4444"></span>Clique 2: define o <b>destino</b><br>
+    ou busque pelo nome da rua abaixo:
+  </div>
+
+  <div id="buscaPorNome" style="display:block; margin-bottom:10px">
+    <input id="origemNome" placeholder="Rua de origem" style="width:100%;padding:6px;margin-bottom:6px;border-radius:6px;border:1px solid #444;background:#15171f;color:#eee" />
+    <input id="destinoNome" placeholder="Rua de destino" style="width:100%;padding:6px;margin-bottom:6px;border-radius:6px;border:1px solid #444;background:#15171f;color:#eee" />
+    <button class="acao" style="background:#4cc9f0;color:#10131a" onclick="buscarEcalcular()">Traçar por nome</button>
+  </div>
+
+  <div class="legenda" id="legendaBloqueio" style="display:none">
+    Clique numa <b>rua</b> (linha) para bloquear ou desbloquear ela. Ruas bloqueadas ficam vermelhas e tracejadas e são ignoradas no cálculo da rota.
+  </div>
+
+  <div id="status"></div>
+  <div id="infoRota"></div>
+
+  <button class="acao secundario" onclick="limparSelecao()">Limpar seleção</button>
+</div>
+
+<div id="mapa"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  const mapa = L.map('mapa', { zoomControl: true }).setView([-22.857, -47.22], 14);
+
+  // tiles estilo "mapa escuro" (CartoDB dark) pra dar cara de Waze/Maps moderno
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    subdomains: 'abcd',
+    maxZoom: 20
+  }).addTo(mapa);
+
+  let modoAtual = 'rota';
+  let marcadorOrigem = null;
+  let marcadorDestino = null;
+  let pontoOrigem = null;
+  let pontoDestino = null;
+  let linhaRota = null;
+  let camadaRuas = null;
+  let ruasCarregadas = false;
+
+  const iconeOrigem = L.divIcon({ className: '', html: '<div style="background:#22c55e;width:16px;height:16px;border-radius:50%;border:3px solid white;box-shadow:0 0 6px rgba(0,0,0,0.5)"></div>', iconSize: [16,16] });
+  const iconeDestino = L.divIcon({ className: '', html: '<div style="background:#ef4444;width:16px;height:16px;border-radius:50%;border:3px solid white;box-shadow:0 0 6px rgba(0,0,0,0.5)"></div>', iconSize: [16,16] });
+
+  function definirModo(modo) {
+    modoAtual = modo;
+    document.getElementById('btnModoRota').classList.toggle('ativo', modo === 'rota');
+    document.getElementById('btnModoBloqueio').classList.toggle('ativo', modo === 'bloqueio');
+    document.getElementById('legendaRota').style.display = modo === 'rota' ? 'block' : 'none';
+    document.getElementById('legendaBloqueio').style.display = modo === 'bloqueio' ? 'block' : 'none';
+    document.getElementById('buscaPorNome').style.display = modo === 'rota' ? 'block' : 'none';
+    document.getElementById('status').innerText = '';
+
+    if (modo === 'bloqueio') {
+      carregarRuas();
+    }
+  }
+
+  function limparSelecao() {
+    if (marcadorOrigem) { mapa.removeLayer(marcadorOrigem); marcadorOrigem = null; }
+    if (marcadorDestino) { mapa.removeLayer(marcadorDestino); marcadorDestino = null; }
+    if (linhaRota) { mapa.removeLayer(linhaRota); linhaRota = null; }
+    pontoOrigem = null;
+    pontoDestino = null;
+    document.getElementById('status').innerText = '';
+    document.getElementById('infoRota').style.display = 'none';
+  }
+
+  async function buscarPorNome(nome) {
+    const resp = await fetch(`/buscar/rua?nome=${encodeURIComponent(nome)}`);
+    const pontos = await resp.json();
+    return pontos.length > 0 ? pontos[0] : null;
+  }
+
+  async function buscarEcalcular() {
+    const status = document.getElementById('status');
+    const nomeOrigem = document.getElementById('origemNome').value.trim();
+    const nomeDestino = document.getElementById('destinoNome').value.trim();
+
+    if (!nomeOrigem || !nomeDestino) {
+      status.innerText = 'Preenche os dois nomes de rua.';
+      return;
+    }
+
+    status.innerText = 'Buscando ruas...';
+
+    const origem = await buscarPorNome(nomeOrigem);
+    const destino = await buscarPorNome(nomeDestino);
+
+    if (!origem || !destino) {
+      status.innerText = 'Não encontrei uma das ruas. Tenta outro nome.';
+      return;
+    }
+
+    limparSelecao();
+
+    pontoOrigem = origem;
+    pontoDestino = destino;
+    marcadorOrigem = L.marker([origem.latitude, origem.longitude], { icon: iconeOrigem }).addTo(mapa);
+    marcadorDestino = L.marker([destino.latitude, destino.longitude], { icon: iconeDestino }).addTo(mapa);
+
+    status.innerText = 'Calculando rota...';
+    await calcularRota();
+  }
+
+  // clique no mapa: usado pro modo "rota" (escolher origem/destino clicando)
+  mapa.on('click', async function(e) {
+    if (modoAtual !== 'rota') return;
+
+    const status = document.getElementById('status');
+    status.innerText = 'Buscando ponto mais próximo...';
+
+    const resp = await fetch(`/nodes/proximo?lat=${e.latlng.lat}&lon=${e.latlng.lng}`);
+    const ponto = await resp.json();
+
+    if (!ponto) {
+      status.innerText = 'Não achei um cruzamento próximo.';
+      return;
+    }
+
+    if (!pontoOrigem) {
+      pontoOrigem = ponto;
+      if (marcadorOrigem) mapa.removeLayer(marcadorOrigem);
+      marcadorOrigem = L.marker([ponto.latitude, ponto.longitude], { icon: iconeOrigem }).addTo(mapa);
+      status.innerText = 'Origem definida. Clique no destino.';
+    } else if (!pontoDestino) {
+      pontoDestino = ponto;
+      if (marcadorDestino) mapa.removeLayer(marcadorDestino);
+      marcadorDestino = L.marker([ponto.latitude, ponto.longitude], { icon: iconeDestino }).addTo(mapa);
+      status.innerText = 'Calculando rota...';
+      await calcularRota();
+    } else {
+      // já tinha os dois pontos: reinicia a seleção
+      limparSelecao();
+      pontoOrigem = ponto;
+      marcadorOrigem = L.marker([ponto.latitude, ponto.longitude], { icon: iconeOrigem }).addTo(mapa);
+      status.innerText = 'Origem definida. Clique no destino.';
+    }
+  });
+
+  async function calcularRota() {
+    const status = document.getElementById('status');
+    const infoRota = document.getElementById('infoRota');
+
+    const resp = await fetch(`/rota?origem=${pontoOrigem.id}&destino=${pontoDestino.id}`);
+    const caminho = await resp.json();
+
+    if (linhaRota) mapa.removeLayer(linhaRota);
+
+    if (!caminho || caminho.length === 0) {
+      status.innerText = 'Nenhuma rota encontrada (pode estar bloqueada).';
+      infoRota.style.display = 'none';
+      return;
+    }
+
+    const coords = caminho.map(p => [p.latitude, p.longitude]);
+    linhaRota = L.polyline(coords, { color: '#4cc9f0', weight: 6, opacity: 0.9 }).addTo(mapa);
+    mapa.fitBounds(linhaRota.getBounds(), { padding: [40, 40] });
+
+    // Calcula a distância total
+    const distanciaTotal = caminho.length > 0 ? caminho[caminho.length - 1].distanciaAcumulada : 0;
+    const distanciaFormatada = (distanciaTotal / 1000).toFixed(2);
+    
+    // Calcula tempo estimado (velocidade média: 40 km/h)
+    const velocidadeMedia = 40; // km/h
+    const tempoHoras = (distanciaTotal / 1000) / velocidadeMedia;
+    const tempoMinutos = Math.round(tempoHoras * 60);
+
+    status.innerText = '';
+    infoRota.style.display = 'block';
+    infoRota.innerHTML = `
+      <strong>✓ Rota traçada!</strong><br>
+      📍 Pontos: ${caminho.length}<br>
+      📏 Distância: <strong>${distanciaFormatada} km</strong><br>
+      ⏱️ Tempo: <strong>~${tempoMinutos} min</strong>
+    `;
+  }
+
+  // ---- MODO BLOQUEIO ----
+
+  async function carregarRuas() {
+    if (ruasCarregadas) return;
+    document.getElementById('status').innerText = 'Carregando ruas...';
+
+    const resp = await fetch('/ruas');
+    const segmentos = await resp.json();
+
+    camadaRuas = L.layerGroup().addTo(mapa);
+
+    segmentos.forEach(seg => {
+      const linha = L.polyline(
+        [[seg.latOrigem, seg.lonOrigem], [seg.latDestino, seg.lonDestino]],
+        estiloSegmento(seg.bloqueada)
+      );
+      linha.segData = seg;
+
+      linha.on('click', async function(e) {
+        L.DomEvent.stopPropagation(e);
+        const novoEstado = !linha.segData.bloqueada;
+        const endpoint = novoEstado ? '/ruas/bloquear' : '/ruas/desbloquear';
+
+        await fetch(`${endpoint}?origem=${seg.origemId}&destino=${seg.destinoId}`, { method: 'POST' });
+
+        linha.segData.bloqueada = novoEstado;
+        linha.setStyle(estiloSegmento(novoEstado));
+
+        document.getElementById('status').innerText = novoEstado
+          ? `Rua "${seg.nomeRua}" bloqueada.`
+          : `Rua "${seg.nomeRua}" desbloqueada.`;
+      });
+
+      linha.addTo(camadaRuas);
+    });
+
+    ruasCarregadas = true;
+    document.getElementById('status').innerText = `${segmentos.length} ruas carregadas. Clique numa rua pra bloquear.`;
+  }
+
+  function estiloSegmento(bloqueada) {
+    return bloqueada
+      ? { color: '#ef4444', weight: 5, dashArray: '6 6', opacity: 0.9 }
+      : { color: '#5c6370', weight: 3, opacity: 0.6 };
+  }
+</script>
+</body>
+</html>
